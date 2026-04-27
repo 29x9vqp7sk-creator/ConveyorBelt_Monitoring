@@ -1,0 +1,21 @@
+# Core
+ultralytics
+numpy
+opencv-python
+PyYAML
+tqdm
+
+# Training / runtime
+torch
+torchvision
+torchaudio
+
+# Evaluation / plotting
+pandas
+matplotlib
+scipy
+psutil
+
+# Export / inference
+onnxruntime
+

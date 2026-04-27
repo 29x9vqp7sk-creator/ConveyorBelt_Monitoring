@@ -1,0 +1,5 @@
+train: D:/yolosegment/pro_case/images/train
+val: D:/yolosegment/pro_case/images/val
+
+nc: 7
+names: ['belt', 'coal', 'tagb', 'tags', 'tagyel', 'roller','tagfm']
