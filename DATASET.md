@@ -74,15 +74,6 @@ Include 5-10 representative images covering:
 
 ## 6) Availability Policy / 数据可获取性说明
 
-Choose one option and keep only the corresponding paragraph:
-
-### Option A: Public dataset / 完全公开
-
-**EN**  
-The dataset is publicly available at: **[URL or DOI]**.
-
-**ZH**  
-数据集已公开发布，下载地址：**[URL 或 DOI]**。
 
 ### Option B: Restricted access / 受限访问（推荐工业场景）
 
