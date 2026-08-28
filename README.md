@@ -1,153 +1,190 @@
-# Geometric-Aware Instance Segmentation for Conveyor Belt Deviation Monitoring
+# Geometric-Aware Instance Segmentation for Robust Industrial Monitoring of Conveyor Belt Deviation
 
-Official implementation for the paper:
-**Geometric-Aware Instance Segmentation for Robust Industrial Monitoring of Conveyor Belt Deviation**
+Official implementation for the manuscript submitted to **Scientific Reports**.
 
-This repository contains training, evaluation, ablation, and visualization scripts for conveyor belt deviation monitoring based on an improved YOLOv8-seg framework.
+This repository provides the training, evaluation, and deployment code for a geometric-aware instance-segmentation framework that monitors conveyor-belt deviation using dedicated arrow-shaped physical markers and an enhanced YOLOv8-Seg model deployed on the RK3588 edge platform.
 
-## 1. What is included
+## 1. Overview
 
-- Improved segmentation training pipeline (boundary-aware, tip branch, belt-specific proto, distance-aware loss)
-- Ablation evaluation script for paper tables/figures
-- Distance/error analysis and stability analysis scripts
-- Export and deployment helper scripts (ONNX / RKNN)
+The method integrates four components on top of YOLOv8-Seg:
 
-## 2. Recommended repository structure
+1. **Multi-granularity boundary-aware loss** (Dice + morphological boundary loss).
+2. **Arrow-tip offset regression branch** for refined keypoint localization.
+3. **Category-adaptive dual-path prototype network** (shared + belt-specific prototypes).
+4. **Task-oriented distance-aware loss** that embeds the pixel-domain distance error into training.
+
+The model is quantized to INT8 and deployed on the Rockchip RK3588 NPU (≈26 FPS end-to-end on 1080p).
+
+## 2. Repository structure
 
 ```text
-yolosegment/
+.
 ├── README.md
-├── paper_eval_suite.py
-├── train_with_improvements.py
-├── stability_tests.py
-├── evaluate_distance_error.py
-├── evaluate_distance_error_fixed.py
-├── bench_infer.py
-├── bench_video_infer.py
-├── convert_*.py
-├── export_yolov8_seg_rknn.py
-├── pro_case/
-│   ├── data.yaml
-│   ├── images/
-│   └── labels/
-├── ultralytics/                      # modified ultralytics codebase used by this project
-└── stability_out/                    # generated evaluation outputs (optional to include)
+├── requirements.txt                  # minimal dependencies
+├── requirements_from_venv.txt        # full environment dump
+├── DATASET.md                        # dataset description
+├── PACKAGE_GUIDE_CN.md               # Chinese packaging guide
+├── configs/
+│   └── pro_case/
+│       ├── data.yaml                 # 7-class dataset config
+│       └── site_map.csv              # per-image site mapping (power plant / coal mine)
+├── scripts/
+│   ├── train_with_improvements.py    # main training entry
+│   ├── paper_eval_suite.py           # paper-standard metrics (Table 4 / figures A-D)
+│   ├── multi_seed_train.py           # 5-seed repeatability (Table 5)
+│   ├── cross_site_validation.py      # leave-one-site-out evaluation
+│   ├── fp32_vs_int8_compare.py       # FP32 vs INT8 geometric comparison
+│   ├── int8_eval.py                  # self-contained ONNX/RKNN evaluator (numpy+cv2 only)
+│   ├── rknn_seg_postprocess.py       # RKNN 13-output post-processing
+│   ├── eval_rknn_seg.py              # RKNN-format segment evaluator
+│   ├── retrain_A1_nobeltproto.py     # retrain A1 with use_belt_proto=False
+│   ├── fix_loss_differentiability.py # optional STE patch (see §7)
+│   ├── evaluate_distance_error.py    # distance error analysis
+│   ├── evaluate_distance_error_fixed.py
+│   ├── stability_tests.py            # micro-vibration stability
+│   ├── bench_infer.py / bench_video_infer.py
+│   └── export_yolov8_seg_rknn.py     # ONNX / RKNN export helpers
+├── ultralytics/                      # MODIFIED ultralytics (see §4)
+├── weights/                          # trained ablation models (A0-A4)
+│   ├── A0_baseline_dist4_best.pt
+│   ├── A1_boundary_best.pt           # retrained with use_belt_proto=False
+│   ├── A2_boundary_tip_no_belt_proto_best.pt
+│   ├── A3_boundary_tip_with_belt_proto_best.pt
+│   └── A4_full_dist2_best.pt
+├── results/
+│   └── paper_eval_ablation_A0_A4_paperstd/
+│       ├── ablation_summary.csv      # Table 4 numbers
+│       └── fig_A ... fig_D.png
+└── dataset_samples/                  # 2 representative samples
 ```
 
-## 3. Environment
+> Note: the `weights/` and `results/` files are also archived at Zenodo (DOI 10.5281/zenodo.19810651). The raw annotated dataset (445 images) is not public and is available on reasonable request (see `DATASET.md`).
 
-- OS: Windows 10/11
-- Python: 3.10+
-- PyTorch: CUDA-enabled build (tested with RTX 4060)
+## 3. Requirements
 
-Install dependencies:
+- Python 3.10+ (tested with 3.11)
+- PyTorch ≥2.1 with CUDA (tested on RTX 4060)
+- opencv-python, numpy, matplotlib, pyyaml, pandas
 
 ```bash
-pip install -r requirements_from_venv.txt
+pip install -r requirements.txt
 ```
 
-If you prefer a minimal install:
+The repo ships a **modified** `ultralytics/`; use it instead of a stock install (`python` must import from this directory, e.g. run scripts from the repo root or set `PYTHONPATH=.`).
+
+## 4. What is modified in `ultralytics/`
+
+- `ultralytics/nn/modules/head.py`: `Segment` head gains a belt-specific prototype branch (`proto_belt`, 8 channels), mask-coefficient branch (`cv4_belt`), and an arrow-tip offset branch (`cv4_tip`, 2 outputs). Export modes (`format='rknn'`/`'onnx'`) prune the auxiliary branches for single-branch inference.
+- `ultralytics/utils/loss.py`: `v8SegmentationLoss` adds the morphological boundary loss, the arrow-tip L1 offset loss, and the (non-differentiable) distance-aware loss. The distance loss is **vectorized** (`calculate_distance_loss`, with the legacy loop kept as `calculate_distance_loss_loop`).
+- `ultralytics/cfg/__init__.py`: registers the custom training arguments (`belt_class_name`, `arrow_class_names`, `lambda_seg`, `lambda_dice`, `lambda_boundary`, `lambda_tip`, `lambda_dist`, `use_belt_proto`).
+
+## 5. Dataset
+
+- 445 annotated images (before augmentation), 7 classes: `belt, coal, tagb, tags, tagyel, roller, tagfm`.
+- Split: 354 train / 91 val (approximate 8:2).
+- Two sites: power plant and coal mine (see `configs/pro_case/site_map.csv`).
+- Augmentation is applied online to the training set only.
+
+See `DATASET.md` for the annotation format and access policy.
+
+## 6. Training the ablation variants (A0–A4)
+
+All variants use `epochs=150, imgsz=640, batch=8, optimizer=auto (AdamW), seed=0, deterministic=True`, pretrained `yolov8n-seg.pt`.
+
+| Variant | Config | Key flags |
+|---|---|---|
+| A0 (Baseline) | native YOLOv8-Seg | `model=yolov8n-seg.pt` |
+| A1 (+Boundary) | boundary loss, no belt proto | `lambda_boundary=0.3, lambda_tip=0.0, lambda_dist=0.0, use_belt_proto=False` |
+| A2 (+Tip) | + tip branch | `lambda_tip=0.5, use_belt_proto=False` |
+| A3 (+belt proto) | + belt-specific proto | `use_belt_proto=True` |
+| A4 (Full) | + distance-aware loss | `lambda_dist=0.2` |
+
+Example (A4, full model):
 
 ```bash
-pip install ultralytics opencv-python numpy pandas matplotlib pyyaml
+python scripts/train_with_improvements.py \
+  --data configs/pro_case/data.yaml \
+  --epochs 150 --imgsz 640 --batch 8 --device 0 \
+  --name A4_full \
+  --belt-class-name belt --arrow-class-names tagb,tags,tagyel,tagfm \
+  --lambda-seg 1.0 --lambda-dice 0.5 --lambda-boundary 0.3 --lambda-tip 0.5 --lambda-dist 0.2 \
+  --use-belt-proto
 ```
 
-## 4. Dataset
+## 7. Evaluation (paper-standard metrics)
 
-Current experiments are configured with:
+`paper_eval_suite.py` computes IoU, Boundary F1, HD95, DistAbsErr, TipErr, PCK, and the failure rate (Table 4), and exports figures A–D:
 
-- `pro_case/data.yaml`
-- validation images: `pro_case/images/val`
-- validation labels: `pro_case/labels/val`
-
-> Note: If your dataset is private, do not upload raw data to GitHub.
-> Provide a data format description and optionally a download request/contact process.
-
-## 5. Training
-
-Example (A1 boundary ablation):
-
-```powershell
-& "d:\yolosegment\yolov8seg1-env\Scripts\python.exe" -c "from ultralytics import YOLO;
-m=YOLO('cfg/models/v8/yolov8-seg.yaml');
-m.load('yolov8n-seg.pt');
-m.train(
-data=r'D:/yolosegment/pro_case/data.yaml',
-epochs=150, imgsz=640, batch=8, device=0,
-workers=8, cache=True, amp=True,
-name='abl_A1_boundary',
-belt_class_name='belt', arrow_class_names=['tagb','tags','tagyel','tagfm'],
-lambda_seg=1.0, lambda_dice=0.5, lambda_boundary=0.3, lambda_tip=0.0, lambda_dist=0.0,
-use_belt_proto=False
-)"
+```bash
+python scripts/paper_eval_suite.py \
+  --val-images /path/to/images/val \
+  --val-labels /path/to/labels/val \
+  --models \
+    "A0=weights/A0_baseline_dist4_best.pt" \
+    "A1=weights/A1_boundary_best.pt" \
+    "A2=weights/A2_boundary_tip_no_belt_proto_best.pt" \
+    "A3=weights/A3_boundary_tip_with_belt_proto_best.pt" \
+    "A4=weights/A4_full_dist2_best.pt" \
+  --out-dir results/paper_eval \
+  --belt-class 0 --arrow-classes 2,3,4,6 \
+  --conf 0.25 --keep-largest-belt --morph-close-k 7 --morph-close-iters 1 \
+  --min-component-area 2000 --pck-mode arrow_bbox_diag --pck-alpha 0.1
 ```
 
-## 6. Ablation evaluation (paper-standard)
+### Additional experiments
 
-Run one-shot A0/A1/A2/A3/A4 evaluation and export table/figures:
+- **Five-seed repeatability** (Table 5):
 
-```powershell
-& "d:\yolosegment\yolov8seg1-env\Scripts\python.exe" "d:\yolosegment\paper_eval_suite.py" `
-  --val-images "d:\yolosegment\pro_case\images\val" `
-  --val-labels "d:\yolosegment\pro_case\labels\val" `
-  --models `
-    "A0_baseline_dist4=d:\yolosegment\runs\segment\yolov8_seg_improved_dice_boundary_tip_dist4\weights\best.pt" `
-    "A1_boundary=d:\yolosegment\runs\segment\abl_A1_boundary_fast\weights\best.pt" `
-    "A2_boundary_tip_no_belt_proto=d:\yolosegment\runs\segment\abl_A2_boundary_tip2\weights\best.pt" `
-    "A3_boundary_tip_with_belt_proto=d:\yolosegment\runs\segment\abl_A3_boundary_tip_proto\weights\best.pt" `
-    "A4_full_dist2=d:\yolosegment\runs\segment\yolov8_seg_improved_dice_boundary_tip_dist2\weights\best.pt" `
-  --out-dir "d:\yolosegment\stability_out\paper_eval_ablation_A0_A4_paperstd" `
-  --belt-class 0 `
-  --arrow-classes "2,3,4,6" `
-  --conf 0.25 `
-  --keep-largest-belt `
-  --morph-close-k 7 `
-  --morph-close-iters 1 `
-  --min-component-area 2000 `
-  --pck-mode arrow_bbox_diag `
-  --pck-alpha 0.1
+```bash
+python scripts/multi_seed_train.py --data configs/pro_case/data.yaml \
+  --seeds 0,1,2,3,4 --epochs 150 --val-images /path/to/images/val \
+  --val-labels /path/to/labels/val --out-dir runs/multi_seed
 ```
 
-Main output table:
+- **Cross-site leave-one-site-out** (Section 5.2):
 
-- `stability_out/paper_eval_ablation_A0_A4_paperstd/ablation_summary.csv`
+```bash
+python scripts/cross_site_validation.py \
+  --images /path/to/all/images --labels /path/to/all/labels \
+  --site-map configs/pro_case/site_map.csv \
+  --data-template configs/pro_case/data.yaml \
+  --epochs 150 --out-dir runs/cross_site
+```
 
-## 7. Reproducibility notes
+- **FP32 vs INT8 geometric comparison** (Section 4.2.3). `int8_eval.py` is self-contained (numpy + opencv only, no ultralytics):
 
-- Randomness and hardware can cause small metric fluctuations.
-- Ensure the same:
-  - dataset split
-  - model weights
-  - ultralytics code version (this repo contains local modifications)
-  - evaluation parameters in `paper_eval_suite.py`
+```bash
+# FP32 (onnxruntime)
+python scripts/int8_eval.py --model A4_rknn-seg.onnx --mode onnx \
+  --val-images /path/to/images/val --val-labels /path/to/labels/val --out fp32_eval
 
-## 8. What to upload to GitHub
+# INT8 (rknn-toolkit2 on Linux; empty target = x86 simulator, 'rk3588' = board)
+python scripts/int8_eval.py --model A4_int8.rknn --mode rknn \
+  --onnx A4_rknn-seg.onnx --dataset calibration_200.txt \
+  --val-images /path/to/images/val --val-labels /path/to/labels/val --out int8_eval
+```
 
-Upload:
+## 8. Important implementation note (honesty about the losses)
 
-- core scripts (`paper_eval_suite.py`, `train_with_improvements.py`, evaluation scripts)
-- config/data yaml files (`pro_case/data.yaml`, model cfg)
-- modified `ultralytics/` code (if required to reproduce your method)
-- a small `demo/` with a few visualization images
-- optional: final ablation outputs (`ablation_summary.csv`, key figures)
+In the released implementation, the **morphological boundary term** and the **distance-aware term** binarize the predicted mask with a hard threshold and are **not** equipped with a gradient estimator; they therefore act as non-differentiable auxiliary penalties (zero gradient). The genuinely differentiable supervision comes from the BCE/Dice terms and the arrow-tip L1 offset regression. `fix_loss_differentiability.py` is an *optional* patch that adds a straight-through estimator to the boundary binarization and corrects the ground-truth distance reference to the nearest belt boundary; applying it changes the training results and requires retraining all variants.
 
-Do NOT upload:
+## 9. Deployment (RK3588)
 
-- virtual environments (`yolov8seg1-env/`)
-- large binaries (`*.pt`, `*.onnx`, `*.rknn`, zip/rar)
-- huge raw videos and private datasets (unless you have permission)
-- temporary outputs (`runs/`, most of `stability_out/`)
+- Export: `scripts/export_yolov8_seg_rknn.py` (ONNX, `format='rknn'`).
+- Quantization: RKNN-Toolkit2, INT8, 200-image calibration set.
+- Runtime: C++ (ARM64 Linux) producer-consumer pipeline (capture → NPU inference → NMS/mask/keypoint post-processing).
 
-## 9. Citation
-
-If you use this code, please cite:
+## 10. Citation
 
 ```bibtex
-@article{your_paper_2026,
+@article{li2026geometric,
   title={Geometric-Aware Instance Segmentation for Robust Industrial Monitoring of Conveyor Belt Deviation},
-  author={...},
-  journal={The Visual Computer},
+  author={Li, Junjie and Gu, Jijun and Gao, Lun and Zhao, Shanshan and Chen, Zhifeng and Guo, Tianjin},
+  journal={Scientific Reports},
   year={2026}
 }
 ```
 
+## 11. License
+
+The stock ultralytics code is AGPL-3.0; the custom modifications and scripts in this repository are provided for reproducibility of the accompanying manuscript.
